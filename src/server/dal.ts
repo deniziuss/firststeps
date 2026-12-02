@@ -2,8 +2,8 @@ import "server-only";
 import { redirect } from "next/navigation";
 import { cache } from "react";
 import type { UserRole } from "@/domain/statuses";
-import { findUserById } from "./repositories/users";
-import { readSession } from "./session";
+import { findSessionUser } from "./repositories/users";
+import { passwordFingerprint, readSession } from "./session";
 
 export type CurrentUser = {
   id: number;
@@ -11,6 +11,8 @@ export type CurrentUser = {
   lastName: string;
   email: string;
   role: UserRole;
+  /** False until the owner confirms the email address (accounts created before 0006 count as verified). */
+  emailVerified: boolean;
 };
 
 export const HOME_BY_ROLE: Record<UserRole, string> = {
@@ -19,14 +21,18 @@ export const HOME_BY_ROLE: Record<UserRole, string> = {
   Admin: "/admin",
 };
 
-// The session only carries the user id. Role and active state are read from the database on
-// every request, so a deactivated or re-assigned account takes effect immediately.
+// The session carries the user id, the session version and a password fingerprint. Every request
+// reads the user row: an inactive account, a different SessionVersion (sign-out, password change,
+// role or status change) or a different password hash all reject the token immediately.
+// cache() is per request only; nothing user-specific is cached across requests.
 export const getCurrentUser = cache(async (): Promise<CurrentUser | null> => {
   const session = await readSession();
   if (!session) return null;
-  const user = await findUserById(session.userId);
+  const user = await findSessionUser(session.userId);
   if (!user || !user.IsActive) return null;
-  return { id: user.UserID, firstName: user.FirstName, lastName: user.LastName, email: user.Email, role: user.UserRole };
+  if (user.SessionVersion !== session.sv) return null;
+  if (passwordFingerprint(user.PasswordHash) !== session.pv) return null;
+  return { id: user.UserID, firstName: user.FirstName, lastName: user.LastName, email: user.Email, role: user.UserRole, emailVerified: user.EmailVerifiedAt !== null };
 });
 
 export async function requireUser(): Promise<CurrentUser> {

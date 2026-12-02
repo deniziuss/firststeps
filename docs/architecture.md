@@ -44,7 +44,15 @@ Prisma is compatible, but lost defaults on introspection, error numbers only as 
 - Session: HS256-signed, `HttpOnly`, `SameSite=Lax` cookie, `Secure` in production, 7 days. It contains only `userId`; role and `IsActive` are read from the database on each request, so a deactivated account loses access immediately.
 - Every page and server action starts with `requireUser` / `requireRole`. Student queries filter by `UserID`, so another student's record is "not found". Mentors only see requests where `MentorUserID` is their own id and only the student's first name and task context.
 - Server actions are protected against CSRF by Next.js origin checks.
-- In-memory rate limits: sign-in 5 per 15 min per email, registration 5 per email plus 30 overall per 15 min, password change 5 per 15 min. `X-Forwarded-For` is only used when `TRUST_PROXY=true`.
+- In-memory rate limits: sign-in 5 per 15 min per email, registration 5 per email plus 30 overall per 15 min, password change 5 per 15 min. `X-Forwarded-For` is only used when `TRUST_PROXY=true`, and then only the entry added by the trusted proxy (`TRUST_PROXY_HOPS` from the right, `server/client-ip.ts`).
+- Sessions: HS256 JWT in an HttpOnly cookie, 24 h lifetime. The token carries `sv` (the account's `SessionVersion`, migration 0004) and a keyed password fingerprint. Sign-out (on every device), a password change and an admin role/status change increment the version, so older tokens are rejected even after a restart. Role and active state are read from the database on every request.
+- Ids from URLs and forms are parsed with `lib/ids.ts` (SQL INT range); out-of-range values are "not found".
+- Errors: translated error boundaries (`error.tsx`, `global-error.tsx`); unexpected server errors are logged as one JSON line by `server/log.ts` (no secrets, emails masked).
+- Security headers and CSP: `next.config.ts`; details in [security.md](security.md).
+- Rate limits: SQL Server buckets (`server/rateLimit.ts`, policy in `server/authLimits.ts`); keys are HMACs, so no email or IP is stored.
+- Account tokens: `server/repositories/tokens.ts` (hashed, single-use); email delivery behind `server/mail.ts` (development outbox; real transport pending approval). See [email.md](email.md).
+- Admin audit: `server/audit.ts`. `audited()` writes the change and its event in one transaction; `db.ts` keeps the transaction in AsyncLocalStorage, so repository calls inside join it.
+- Operations: `/api/health`, `/api/ready`, request ids from the proxy, structured logs (`server/log.ts`), production configuration checks (`DEPLOYMENT=public` in `server/env.ts`). See [operations.md](operations.md).
 - Security headers: `X-Frame-Options: DENY`, `nosniff`, `Referrer-Policy`, `Permissions-Policy`; `X-Powered-By` disabled.
 
 ### Journey engine rules (`src/domain`)
@@ -55,15 +63,22 @@ Prisma is compatible, but lost defaults on introspection, error numbers only as 
 - **NotApplicable:** set only by re-planning; students cannot choose it.
 - **Re-planning (accommodation change):** newly applicable tasks are added, open tasks that no longer apply become `NotApplicable`, `NotApplicable` tasks that apply again are reopened. No rows are deleted and completed tasks are never changed.
 - **Cycle check:** depth-first search when an admin adds a dependency; the cycle path is shown in the error.
-- **Missing / NotApplicable prerequisites:** see [issues/001](issues/001-prerequisite-satisfaction.md).
+- **Missing / NotApplicable prerequisites:** a prerequisite that does not apply to the journey is reported as `notApplicable` (still locked by the trigger; proposal 0003 pending). A prerequisite that applies but is missing from the journey (data gap) is reported as `missing`, and *Update my plan* adds it. See [issues/001](issues/001-prerequisite-satisfaction.md).
 
 A `THROW` inside a trigger dooms the transaction. `withTransaction` rolls back and the error is translated to a user message (`src/server/errors.ts`).
+
+### Languages (English, Turkish)
+- Routes live under `src/app/[locale]/`. `src/proxy.ts` rewrites clean URLs (`/dashboard`) to the locale from the `fs_locale` cookie (default English); a prefixed URL such as `/tr/dashboard` sets the cookie. Server components read the locale with `next/root-params`, server actions from the cookie.
+- Interface text comes from typed dictionaries (`src/i18n/messages/en.ts`, `tr.ts`); a missing or extra key is a type error and the unit tests check placeholders. Validation and server errors carry message keys and are translated where they are shown. Dates and numbers use `Intl`.
+- Content (task and source texts) comes from the database: English in the course tables, Turkish in the translation tables, with English fallback and a notice ([database.md](database.md#content-translations-0002_content_translationssql)).
+- Admin task pages in Turkish still show the English source title and the stored category codes, because those are what admins edit.
 
 ### Next.js 16 notes
 - `cacheComponents` is enabled (it becomes the default in the next major version). The shell is static; user-dependent navigation and header parts render in their own `<Suspense>` boundaries and pages render behind `loading.tsx`.
 - `mssql` is listed in `serverExternalPackages`; bundling it pulls in `@azure/identity` → `open`, which breaks the build.
 - In development the Next.js overlay shows an "instant navigation" insight for pages that read the session. It is a performance hint, not a functional error.
 - On streamed pages `notFound()` responds with HTTP 200 and renders "Page not found"; no data is rendered.
+- Metadata is streamed too: `<title>` is filled a few milliseconds after the first HTML (12–80 ms measured warm).
 
 ## Out of scope for the MVP
-Real-time chat, email verification and password reset, a persistent audit trail, multilingual content, document upload, payments.
+Real-time chat, email verification and password reset, a persistent audit trail, languages beyond English and Turkish, document upload, payments.
