@@ -32,7 +32,7 @@ for (const colorScheme of ["light", "dark"] as const) {
 
     test("public pages in both languages", async ({ page }) => {
       for (const prefix of ["/en", "/tr"]) {
-        for (const path of ["", "/sign-in", "/register"]) {
+        for (const path of ["", "/sign-in", "/register", "/forgot-password", `/reset-password/${"A".repeat(43)}`, `/verify-email/${"A".repeat(43)}`]) {
           await page.goto(`${prefix}${path}`);
           if (path === "") await settleMotion(page);
           await audit(page, `${prefix}${path || "/"}`);
@@ -68,7 +68,7 @@ for (const colorScheme of ["light", "dark"] as const) {
       test.skip(!admin.email, "Run npm run db:seed-users first.");
       await signIn(page, admin.email, admin.password);
       for (const prefix of ["/en", "/tr"]) {
-        for (const path of ["/admin", "/admin/requests", "/admin/templates", "/admin/templates/1", "/admin/sources", "/admin/universities", "/admin/users", "/admin/reports", "/settings"]) {
+        for (const path of ["/admin", "/admin/requests", "/admin/templates", "/admin/templates/1", "/admin/sources", "/admin/universities", "/admin/users", "/admin/reports", "/admin/audit", "/settings"]) {
           await page.goto(`${prefix}${path}`);
           await audit(page, `${prefix}${path}`);
         }
@@ -93,6 +93,24 @@ for (const colorScheme of ["light", "dark"] as const) {
     });
   });
 }
+
+test("settings data panel: no horizontal overflow on a phone and the export link works by keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 780 });
+  await register(page, "Mia", uniqueEmail("a11y-data"));
+  for (const prefix of ["/tr", "/en"]) {
+    await page.goto(`${prefix}/settings`);
+    await page.waitForLoadState("networkidle");
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
+    expect(overflow, `${prefix}/settings horizontal overflow`).toBeLessThanOrEqual(0);
+  }
+  const link = page.getByRole("link", { name: "Download my data (JSON)" });
+  await link.focus();
+  await expect(link).toBeFocused();
+  expect(await link.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");
+  const download = page.waitForEvent("download");
+  await page.keyboard.press("Enter");
+  expect((await download).suggestedFilename()).toMatch(/^firststeps-account-\d+\.json$/);
+});
 
 test("keyboard: skip link, focus order and visible focus", async ({ page }) => {
   await register(page, "Kai", uniqueEmail("keys"));
